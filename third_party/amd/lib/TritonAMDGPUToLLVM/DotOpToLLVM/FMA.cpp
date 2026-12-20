@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "../ConvertFpCastOpToLLVM.h"
 #include "../TargetInfo.h"
 #include "triton/Conversion/TritonGPUToLLVM/FMADotUtility.h"
@@ -16,7 +18,7 @@ struct DotIntrinsic {
   StringRef intrinsicName;
   SmallVector<Value> additionalArgs;
   bool promoteOperandsToF32 = false;
-  bool useFP16MixedFMA = false;
+  bool useFP16Packed32 = false;
 };
 
 class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
@@ -36,13 +38,13 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
 
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     if ((aElemTy.isF16() || aElemTy.isBF16()) && dElemTy.isF32()) {
-      // Navi 10 has mixed FP16/FP32 FMA but does not have FP16 V_DOT2.
-      // Keep the FP16 source bits, and accumulate each product in FP32.
-      // This is a scalar FMA, not a two-product dot or FP16 accumulation.
+      // Experimental gfx1010: accumulate pairs of K terms in two packed
+      // FP16 lanes. Merge into the FP32 accumulator every <=32 terms.
+      // This deliberately changes the numerical contract of FP16 dot.
       if (aElemTy.isF16() && targetInfo.getArch() == "gfx1010") {
-        chosenOp.vectorSize = 1;
+        chosenOp.vectorSize = 2;
         chosenOp.outElemTy = f32_ty;
-        chosenOp.useFP16MixedFMA = true;
+        chosenOp.useFP16Packed32 = true;
         return chosenOp;
       }
 
@@ -119,27 +121,6 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
   }
 
   Value generateDotInstr(Value a, Value b, Value c) {
-    if (intrinsic.useFP16MixedFMA) {
-      assert(a.getType().isF16() && b.getType().isF16() &&
-             c.getType().isF32());
-      auto builder = TritonLLVMOpBuilder(loc, rewriter);
-      // Present the exact low-half FP16 bit patterns in 32-bit VGPRs.
-      // Do not numerically convert either operand to FP32. The source
-      // modifiers select the low 16 bits of A/B and all 32 bits of C.
-      Value aBits = builder.zext(i32_ty, builder.bitcast(i16_ty, a));
-      Value bBits = builder.zext(i32_ty, builder.bitcast(i16_ty, b));
-      SmallVector<Value, 3> args{aBits, bBits, c};
-      auto *ctx = rewriter.getContext();
-      auto mixed = LLVM::InlineAsmOp::create(
-          rewriter, loc, f32_ty, args,
-          "v_fma_mix_f32 $0, $1, $2, $3 "
-          "op_sel:[0,0,0] op_sel_hi:[1,1,0]",
-          "=v,v,v,v", /*has_side_effects=*/false,
-          /*is_align_stack=*/false, LLVM::TailCallKind::None,
-          LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT),
-          /*operand_attrs=*/ArrayAttr::get(ctx, {}));
-      return mixed.getRes();
-    }
     if (intrinsic.promoteOperandsToF32) {
       auto builder = TritonLLVMOpBuilder(loc, rewriter);
       auto promote = [&](Value v) -> Value {
@@ -161,6 +142,45 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
     return d.getResult(0);
   }
 
+  Value multiplyPacked32(ArrayRef<Value> a, ArrayRef<Value> b, Value c) {
+    auto builder = TritonLLVMOpBuilder(loc, rewriter);
+    auto *ctx = rewriter.getContext();
+    assert(a.size() == b.size() && !a.empty() && c.getType().isF32());
+    assert(a.front().getType().isF16() && b.front().getType().isF16());
+    auto pairTy = vec_ty(a.front().getType(), 2);
+    Value accum = c;
+    // Each lane accumulates 16 terms at most; together 32 K terms.
+    // packOperand zero-pads an odd trailing pair. Never truncate C.
+    for (unsigned base = 0; base < a.size(); base += 32) {
+      Value packed = builder.i32_val(0);
+      unsigned end = std::min<unsigned>(base + 32, a.size());
+      for (unsigned k = base; k < end; k += 2) {
+        Value ap = builder.bitcast(i32_ty, packOperand(a, k, 2));
+        Value bp = builder.bitcast(i32_ty, packOperand(b, k, 2));
+        SmallVector<Value, 3> args{ap, bp, packed};
+        auto fma = LLVM::InlineAsmOp::create(
+            rewriter, loc, i32_ty, args,
+            "v_pk_fma_f16 $0, $1, $2, $3 "
+            "op_sel:[0,0,0] op_sel_hi:[1,1,1]",
+            "=v,v,v,v", /*has_side_effects=*/false,
+            /*is_align_stack=*/false, LLVM::TailCallKind::None,
+            LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT),
+            /*operand_attrs=*/ArrayAttr::get(ctx, {}));
+        packed = fma.getRes();
+      }
+      Value pair = builder.bitcast(pairTy, packed);
+      Value lo = builder.fpext(
+          f32_ty, builder.extract_element(a.front().getType(), pair,
+                                         builder.i32_val(0)));
+      Value hi = builder.fpext(
+          f32_ty, builder.extract_element(a.front().getType(), pair,
+                                         builder.i32_val(1)));
+      Value partial = builder.fadd(lo, hi);
+      accum = builder.fadd(accum, partial);
+    }
+    return accum;
+  }
+
 public:
   AMDFMAVectorMultiplier(ConversionPatternRewriter &rewriter, DotOp op,
                          const mlir::triton::AMD::TargetInfo &targetInfo)
@@ -171,6 +191,8 @@ public:
                         Value c) override {
     auto kSize = a.size();
     assert(b.size() == kSize);
+    if (intrinsic.useFP16Packed32)
+      return multiplyPacked32(a, b, c);
     Value accum = c;
     for (int k = 0; k < kSize; k += intrinsic.vectorSize) {
       auto aOp = packOperand(a, k, intrinsic.vectorSize);
