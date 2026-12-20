@@ -1,0 +1,9 @@
+LOCAL PACKAGING CHECKS
+- Exact upstream tarball SHA256: PASS (60f8c48fbb00f93e1dad0777f362afd761a1af8a5b681a522129f788c61f8895)
+- All three patches applied via git apply --check and git apply to a fresh upstream archive: PASS
+- Python syntax compilation: PASS
+- Shell syntax (bash -n): PASS
+- Independent numpy packed32 reference self-test: PASS (rounding, dyadic cancellation, group reset, overflow).
+- Native compiler rebuild/lit: NOT RUN in packaging environment (requires configured Armor pinned LLVM/toolchain).
+- AMD GPU ISA, numerical, timing and FLA tests: NOT RUN in packaging environment.
+No claim of hardware correctness or performance is made.
