@@ -1,0 +1,276 @@
+diff --git a/test/Conversion/amd/tritongpu_to_llvm_gfx10_dot.mlir b/test/Conversion/amd/tritongpu_to_llvm_gfx10_dot.mlir
+new file mode 100644
+index 0000000..cab228d
+--- /dev/null
++++ b/test/Conversion/amd/tritongpu_to_llvm_gfx10_dot.mlir
+@@ -0,0 +1,46 @@
++// RUN: triton-opt %s --allocate-shared-memory --convert-triton-amdgpu-to-llvm=gfx-arch=gfx1010 --convert-builtin-func-to-llvm | FileCheck %s --check-prefix=NAVI10 --implicit-check-not=llvm.amdgcn.fdot2
++// RUN: triton-opt %s --allocate-shared-memory --convert-triton-amdgpu-to-llvm=gfx-arch=gfx1030 --convert-builtin-func-to-llvm | FileCheck %s --check-prefix=NAVI21 --implicit-check-not=llvm.amdgcn.fdot2.f32.bf16 --implicit-check-not=llvm.amdgcn.fdot2.bf16.bf16
++// RUN: triton-opt %s --allocate-shared-memory --convert-triton-amdgpu-to-llvm=gfx-arch=gfx1100 --convert-builtin-func-to-llvm | FileCheck %s --check-prefix=GFX11
++
++#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
++#vec = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
++
++module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
++  // NAVI10-LABEL: @mixed_fp16_dot
++  // NAVI10: llvm.fpext
++  // NAVI10: llvm.call_intrinsic "llvm.fmuladd.f32"
++  // NAVI21-LABEL: @mixed_fp16_dot
++  // NAVI21: llvm.call_intrinsic "llvm.amdgcn.fdot2"
++  // GFX11-LABEL: @mixed_fp16_dot
++  // GFX11: llvm.call_intrinsic "llvm.amdgcn.fdot2"
++  tt.func private @mixed_fp16_dot(
++      %a: tensor<16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>,
++      %b: tensor<16x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>,
++      %c: tensor<16x16xf32, #blocked>) -> tensor<16x16xf32, #blocked> {
++    %d = tt.dot %a, %b, %c, inputPrecision = ieee : tensor<16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<16x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<16x16xf32, #blocked>
++    tt.return %d : tensor<16x16xf32, #blocked>
++  }
++
++  // NAVI10-LABEL: @mixed_bf16_dot
++  // NAVI10: llvm.call_intrinsic "llvm.fmuladd.f32"
++  // NAVI21-LABEL: @mixed_bf16_dot
++  // NAVI21: llvm.call_intrinsic "llvm.fmuladd.f32"
++  tt.func private @mixed_bf16_dot(
++      %a: tensor<16x16xbf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>,
++      %b: tensor<16x16xbf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>,
++      %c: tensor<16x16xf32, #blocked>) -> tensor<16x16xf32, #blocked> {
++    %d = tt.dot %a, %b, %c, inputPrecision = ieee : tensor<16x16xbf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<16x16xbf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<16x16xf32, #blocked>
++    tt.return %d : tensor<16x16xf32, #blocked>
++  }
++
++  // NAVI10-LABEL: @bf16_mulf
++  // NAVI10: llvm.fmul {{.*}} : f32
++  // NAVI21-LABEL: @bf16_mulf
++  // NAVI21: llvm.fmul {{.*}} : f32
++  // GFX11-LABEL: @bf16_mulf
++  // GFX11: llvm.call_intrinsic "llvm.amdgcn.fdot2.bf16.bf16"
++  tt.func private @bf16_mulf(%a: tensor<64xbf16, #vec>, %b: tensor<64xbf16, #vec>) -> tensor<64xbf16, #vec> {
++    %d = arith.mulf %a, %b : tensor<64xbf16, #vec>
++    tt.return %d : tensor<64xbf16, #vec>
++  }
++}
+diff --git a/test/TritonGPU/amd/accelerate-amd-matmul-gfx1010.mlir b/test/TritonGPU/amd/accelerate-amd-matmul-gfx1010.mlir
+new file mode 100644
+index 0000000..b13b854
+--- /dev/null
++++ b/test/TritonGPU/amd/accelerate-amd-matmul-gfx1010.mlir
+@@ -0,0 +1,20 @@
++// RUN: triton-opt %s --tritonamdgpu-accelerate-matmul="gfx-arch=gfx1010" | FileCheck %s --check-prefix=NAVI10
++// RUN: sed 's/hip:gfx1010/hip:gfx1030/g' %s | triton-opt - --tritonamdgpu-accelerate-matmul="gfx-arch=gfx1030" | FileCheck %s --check-prefix=NAVI21
++
++#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
++module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32, ttg.target = "hip:gfx1010"} {
++  // NAVI10-LABEL: @mixed_fp16_dot
++  // NAVI10: tt.fp_to_fp
++  // NAVI10: tt.fp_to_fp
++  // NAVI10: tt.dot {{.*}} : tensor<16x16xf32, {{.*}}> * tensor<16x16xf32, {{.*}}> -> tensor<16x16xf32, {{.*}}>
++  // NAVI21-LABEL: @mixed_fp16_dot
++  // NAVI21-NOT: tt.fp_to_fp
++  // NAVI21: tt.dot {{.*}} : tensor<16x16xf16, {{.*}}> * tensor<16x16xf16, {{.*}}> -> tensor<16x16xf32, {{.*}}>
++  tt.func private @mixed_fp16_dot(
++      %a: tensor<16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>>,
++      %b: tensor<16x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>>,
++      %c: tensor<16x16xf32, #blocked>) -> tensor<16x16xf32, #blocked> {
++    %d = tt.dot %a, %b, %c, inputPrecision = ieee : tensor<16x16xf16, #ttg.dot_op<{opIdx = 0, parent = #blocked}>> * tensor<16x16xf16, #ttg.dot_op<{opIdx = 1, parent = #blocked}>> -> tensor<16x16xf32, #blocked>
++    tt.return %d : tensor<16x16xf32, #blocked>
++  }
++}
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM.cpp
+index d08e670..a706d0d 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM.cpp
+@@ -12,7 +12,8 @@ using ::mlir::triton::gpu::toLinearLayout;
+ namespace mlir::triton::AMD {
+ LogicalResult convertAMDFMADot(triton::DotOp op, triton::DotOp::Adaptor adaptor,
+                                const LLVMTypeConverter *typeConverter,
+-                               ConversionPatternRewriter &rewriter);
++                               ConversionPatternRewriter &rewriter,
++                               const TargetInfo &targetInfo);
+ 
+ LogicalResult convertMFMA(triton::DotOp op, triton::DotOp::Adaptor adaptor,
+                           const LLVMTypeConverter *typeConverter,
+@@ -35,7 +36,11 @@ LogicalResult convertScaledWMMA(triton::DotScaledOp op,
+ 
+ namespace {
+ struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
+-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
++  DotOpConversion(LLVMTypeConverter &typeConverter,
++                  const AMD::TargetInfo &targetInfo, PatternBenefit benefit)
++      : ConvertOpToLLVMPattern(typeConverter, benefit), targetInfo(targetInfo) {}
++
++  const AMD::TargetInfo &targetInfo;
+ 
+   LogicalResult
+   matchAndRewrite(triton::DotOp op, OpAdaptor adaptor,
+@@ -61,7 +66,8 @@ struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
+     }
+ 
+     if (isa<BlockedEncodingAttr>(dEncoding))
+-      return AMD::convertAMDFMADot(op, adaptor, getTypeConverter(), rewriter);
++      return AMD::convertAMDFMADot(op, adaptor, getTypeConverter(), rewriter,
++                                   targetInfo);
+ 
+     llvm::report_fatal_error(
+         "Unsupported DotOp found when converting TritonGPU to LLVM.");
+@@ -99,8 +105,9 @@ namespace mlir::triton::AMD {
+ void populateDotOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
+                                  RewritePatternSet &patterns,
+                                  ModuleAxisInfoAnalysis &axisInfoAnalysis,
++                                 const TargetInfo &targetInfo,
+                                  PatternBenefit benefit) {
+-  patterns.add<DotOpConversion>(typeConverter, benefit);
++  patterns.add<DotOpConversion>(typeConverter, targetInfo, benefit);
+   patterns.add<ScaledDotOpConversion>(typeConverter, benefit);
+ }
+ } // namespace mlir::triton::AMD
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
+index 0c9a991..b69072c 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
+@@ -1,3 +1,5 @@
++#include "../ConvertFpCastOpToLLVM.h"
++#include "../TargetInfo.h"
+ #include "triton/Conversion/TritonGPUToLLVM/FMADotUtility.h"
+ #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
+ #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+@@ -13,6 +15,7 @@ struct DotIntrinsic {
+   Type outElemTy;
+   StringRef intrinsicName;
+   SmallVector<Value> additionalArgs;
++  bool promoteOperandsToF32 = false;
+ };
+ 
+ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
+@@ -20,7 +23,8 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
+   Location loc;
+   DotIntrinsic intrinsic;
+ 
+-  DotIntrinsic chooseIntrinsic(DotOp op) {
++  DotIntrinsic chooseIntrinsic(DotOp op,
++                               const mlir::triton::AMD::TargetInfo &targetInfo) {
+     auto aOpTy = cast<RankedTensorType>(op.getA().getType());
+     auto aElemTy = aOpTy.getElementType();
+     auto bElemTy = aOpTy.getElementType();
+@@ -31,6 +35,22 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
+ 
+     auto b = TritonLLVMOpBuilder(loc, rewriter);
+     if ((aElemTy.isF16() || aElemTy.isBF16()) && dElemTy.isF32()) {
++      // Keep conversion safe even if this pass is invoked without the
++      // matmul legalization pass. GFX10 does not have BF16 V_DOT2, and
++      // gfx1010 additionally lacks FP16 V_DOT2.
++      using amdgpu::ISAFamily;
++      bool lacksDot2 =
++          (aElemTy.isF16() && targetInfo.getArch() == "gfx1010") ||
++          (aElemTy.isBF16() &&
++           (targetInfo.getISAFamily() == ISAFamily::RDNA1 ||
++            targetInfo.getISAFamily() == ISAFamily::RDNA2));
++      if (lacksDot2) {
++        chosenOp.vectorSize = 1;
++        chosenOp.outElemTy = f32_ty;
++        chosenOp.intrinsicName = "llvm.fmuladd.f32";
++        chosenOp.promoteOperandsToF32 = true;
++        return chosenOp;
++      }
+       chosenOp.vectorSize = 2;
+       chosenOp.outElemTy = f32_ty;
+       chosenOp.intrinsicName =
+@@ -90,6 +110,16 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
+   }
+ 
+   Value generateDotInstr(Value a, Value b, Value c) {
++    if (intrinsic.promoteOperandsToF32) {
++      auto builder = TritonLLVMOpBuilder(loc, rewriter);
++      auto promote = [&](Value v) -> Value {
++        if (v.getType().isBF16())
++          return mlir::triton::AMD::convertBf16ToFp32(loc, rewriter, v);
++        return builder.fpext(f32_ty, v);
++      };
++      a = promote(a);
++      b = promote(b);
++    }
+     SmallVector<Value> args{a, b, c};
+     args.append(intrinsic.additionalArgs.begin(),
+                 intrinsic.additionalArgs.end());
+@@ -102,8 +132,10 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
+   }
+ 
+ public:
+-  AMDFMAVectorMultiplier(ConversionPatternRewriter &rewriter, DotOp op)
+-      : rewriter(rewriter), loc(op.getLoc()), intrinsic(chooseIntrinsic(op)) {}
++  AMDFMAVectorMultiplier(ConversionPatternRewriter &rewriter, DotOp op,
++                         const mlir::triton::AMD::TargetInfo &targetInfo)
++      : rewriter(rewriter), loc(op.getLoc()),
++        intrinsic(chooseIntrinsic(op, targetInfo)) {}
+ 
+   Value multiplyVectors(ArrayRef<Value> a, ArrayRef<Value> b,
+                         Value c) override {
+@@ -125,8 +157,9 @@ namespace mlir::triton::AMD {
+ 
+ LogicalResult convertAMDFMADot(DotOp op, DotOp::Adaptor adaptor,
+                                const LLVMTypeConverter *typeConverter,
+-                               ConversionPatternRewriter &rewriter) {
+-  AMDFMAVectorMultiplier multiplier(rewriter, op);
++                               ConversionPatternRewriter &rewriter,
++                               const TargetInfo &targetInfo) {
++  AMDFMAVectorMultiplier multiplier(rewriter, op, targetInfo);
+   return parametricConvertFMADot(op, adaptor, typeConverter, rewriter,
+                                  multiplier);
+ }
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp
+index 30ec918..8fd4bac 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp
+@@ -93,7 +93,8 @@ struct FMulOpConversion
+     auto lhsElemTy = getElementTypeOrSelf(op.getLhs());
+     auto rhsElemTy = getElementTypeOrSelf(op.getRhs());
+     if (lhsElemTy.isBF16() && rhsElemTy.isBF16()) {
+-      if (triton::amdgpu::isRDNA(isaFamily)) {
++      // BF16-result V_DOT2 was introduced on GFX11, not GFX10.
++      if (isaFamily == ISAFamily::RDNA3 || isaFamily == ISAFamily::RDNA4) {
+         // To avoid casting to/from fp32, we compute a dot product with one
+         // element of each vector set to zero.
+         auto b = TritonLLVMOpBuilder(loc, rewriter);
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h b/third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h
+index 281b6f8..1643dac 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h
+@@ -20,6 +20,7 @@ void populateMemoryOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
+ void populateDotOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
+                                  RewritePatternSet &patterns,
+                                  ModuleAxisInfoAnalysis &axisInfoAnalysis,
++                                 const TargetInfo &targetInfo,
+                                  PatternBenefit benefit);
+ void populateElementwiseOpToLLVMPatterns(
+     LLVMTypeConverter &typeConverter, RewritePatternSet &patterns, bool ftz,
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp
+index 5f07ec3..a2dc3e8 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp
+@@ -168,7 +168,7 @@ struct ConvertTritonAMDGPUToLLVM
+     mlir::triton::populateConvertLayoutOpToLLVMPatterns(
+         typeConverter, targetInfo, patterns, commonBenefit);
+     AMD::populateDotOpToLLVMPatterns(typeConverter, patterns, axisInfoAnalysis,
+-                                     AMDBenefit);
++                                     targetInfo, AMDBenefit);
+     AMD::populateElementwiseOpToLLVMPatterns(typeConverter, patterns, ftz,
+                                              axisInfoAnalysis, allocation,
+                                              targetInfo, AMDBenefit);
+diff --git a/third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp b/third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp
+index 722f714..044b78b 100644
+--- a/third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp
++++ b/third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp
+@@ -1613,8 +1613,11 @@ public:
+     int k = aOpType.getShape()[rank - 1];
+     // Try Fp16 x Fp16 -> Fp32 v_dot
+     // if k % 2 != 0: can not use fp V_DOT instruction
+-    if (dotTypes.a.isF16() && dotTypes.b.isF16() && dotTypes.c.isF32() &&
+-        dotTypes.d.isF32() && k % 2 == 0) {
++    // Navi 10 (gfx1010) has packed FP16 arithmetic but not V_DOT2.
++    // Legalize mixed-precision dot to FP32 operands on that target instead.
++    if (targetFeatures.getArch() != "gfx1010" && dotTypes.a.isF16() &&
++        dotTypes.b.isF16() && dotTypes.c.isF32() && dotTypes.d.isF32() &&
++        k % 2 == 0) {
+       return true;
+     }
+ 

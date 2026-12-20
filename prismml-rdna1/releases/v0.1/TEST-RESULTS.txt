@@ -1,0 +1,19 @@
+PrismML-Triton v0.1 / source and packaging verification
+
+PASS - submitted source archive SHA256
+PASS - git diff --check (no whitespace errors)
+PASS - git apply --check against freshly extracted original archive
+PASS - patch application against freshly extracted original archive
+PASS - reverse patch applicability
+PASS - all changed files byte-identical to reviewed patched copies
+PASS - bash syntax checks for both shell scripts
+PASS - Python bytecode compilation of hardware test script
+NOT RUN - patched C++ compilation and native compiler/lit tests
+          (make attempted; ninja not installed in authoring workspace)
+NOT RUN - patched GPU checks (authoring workspace has no AMD GPU)
+NOT RUN - FLA forward/backward and model integration/benchmark
+
+No numerical or throughput results for the patched version are claimed.
+The user-provided upstream hardware results established the successful
+buffer-ops workaround and explicit FP32 dot promotion, but are not
+tests of these source changes.
