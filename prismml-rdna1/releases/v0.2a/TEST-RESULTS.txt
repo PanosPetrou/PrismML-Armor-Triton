@@ -1,0 +1,14 @@
+LOCAL AUTHORING VALIDATION
+PASS Exact submitted upstream SHA256
+PASS Sequential git apply --check and application of v0.1 then v0.2a
+PASS Reverse check of v0.2a and independent extraction source comparison
+PASS git diff --check
+PASS New inline asm mnemonic, modifiers and register constraints match
+     previously hardware-verified explicit Python mixed-FMA form
+PASS Python bytecode syntax and Bash syntax checks
+PASS Synthetic ABBA report aggregation test
+NOT RUN Native compiler regression tests on this authoring host:
+        make attempted, unavailable ninja/native toolchain (exit 2).
+NOT RUN ROCm GPU / FLA / model training tests on this authoring host.
+
+Native build and all hardware acceptance checks must run on Armor.
