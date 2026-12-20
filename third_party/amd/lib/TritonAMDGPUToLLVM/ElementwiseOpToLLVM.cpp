@@ -93,7 +93,8 @@ struct FMulOpConversion
     auto lhsElemTy = getElementTypeOrSelf(op.getLhs());
     auto rhsElemTy = getElementTypeOrSelf(op.getRhs());
     if (lhsElemTy.isBF16() && rhsElemTy.isBF16()) {
-      if (triton::amdgpu::isRDNA(isaFamily)) {
+      // BF16-result V_DOT2 was introduced on GFX11, not GFX10.
+      if (isaFamily == ISAFamily::RDNA3 || isaFamily == ISAFamily::RDNA4) {
         // To avoid casting to/from fp32, we compute a dot product with one
         // element of each vector set to zero.
         auto b = TritonLLVMOpBuilder(loc, rewriter);

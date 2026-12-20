@@ -12,7 +12,8 @@ using ::mlir::triton::gpu::toLinearLayout;
 namespace mlir::triton::AMD {
 LogicalResult convertAMDFMADot(triton::DotOp op, triton::DotOp::Adaptor adaptor,
                                const LLVMTypeConverter *typeConverter,
-                               ConversionPatternRewriter &rewriter);
+                               ConversionPatternRewriter &rewriter,
+                               const TargetInfo &targetInfo);
 
 LogicalResult convertMFMA(triton::DotOp op, triton::DotOp::Adaptor adaptor,
                           const LLVMTypeConverter *typeConverter,
@@ -35,7 +36,11 @@ LogicalResult convertScaledWMMA(triton::DotScaledOp op,
 
 namespace {
 struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+  DotOpConversion(LLVMTypeConverter &typeConverter,
+                  const AMD::TargetInfo &targetInfo, PatternBenefit benefit)
+      : ConvertOpToLLVMPattern(typeConverter, benefit), targetInfo(targetInfo) {}
+
+  const AMD::TargetInfo &targetInfo;
 
   LogicalResult
   matchAndRewrite(triton::DotOp op, OpAdaptor adaptor,
@@ -61,7 +66,8 @@ struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
     }
 
     if (isa<BlockedEncodingAttr>(dEncoding))
-      return AMD::convertAMDFMADot(op, adaptor, getTypeConverter(), rewriter);
+      return AMD::convertAMDFMADot(op, adaptor, getTypeConverter(), rewriter,
+                                   targetInfo);
 
     llvm::report_fatal_error(
         "Unsupported DotOp found when converting TritonGPU to LLVM.");
@@ -99,8 +105,9 @@ namespace mlir::triton::AMD {
 void populateDotOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                  RewritePatternSet &patterns,
                                  ModuleAxisInfoAnalysis &axisInfoAnalysis,
+                                 const TargetInfo &targetInfo,
                                  PatternBenefit benefit) {
-  patterns.add<DotOpConversion>(typeConverter, benefit);
+  patterns.add<DotOpConversion>(typeConverter, targetInfo, benefit);
   patterns.add<ScaledDotOpConversion>(typeConverter, benefit);
 }
 } // namespace mlir::triton::AMD

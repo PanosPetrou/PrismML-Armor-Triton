@@ -1613,8 +1613,11 @@ public:
     int k = aOpType.getShape()[rank - 1];
     // Try Fp16 x Fp16 -> Fp32 v_dot
     // if k % 2 != 0: can not use fp V_DOT instruction
-    if (dotTypes.a.isF16() && dotTypes.b.isF16() && dotTypes.c.isF32() &&
-        dotTypes.d.isF32() && k % 2 == 0) {
+    // Navi 10 (gfx1010) has packed FP16 arithmetic but not V_DOT2.
+    // Legalize mixed-precision dot to FP32 operands on that target instead.
+    if (targetFeatures.getArch() != "gfx1010" && dotTypes.a.isF16() &&
+        dotTypes.b.isF16() && dotTypes.c.isF32() && dotTypes.d.isF32() &&
+        k % 2 == 0) {
       return true;
     }
 

@@ -1,3 +1,5 @@
+#include "../ConvertFpCastOpToLLVM.h"
+#include "../TargetInfo.h"
 #include "triton/Conversion/TritonGPUToLLVM/FMADotUtility.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
@@ -13,6 +15,7 @@ struct DotIntrinsic {
   Type outElemTy;
   StringRef intrinsicName;
   SmallVector<Value> additionalArgs;
+  bool promoteOperandsToF32 = false;
 };
 
 class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
@@ -20,7 +23,8 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
   Location loc;
   DotIntrinsic intrinsic;
 
-  DotIntrinsic chooseIntrinsic(DotOp op) {
+  DotIntrinsic chooseIntrinsic(DotOp op,
+                               const mlir::triton::AMD::TargetInfo &targetInfo) {
     auto aOpTy = cast<RankedTensorType>(op.getA().getType());
     auto aElemTy = aOpTy.getElementType();
     auto bElemTy = aOpTy.getElementType();
@@ -31,6 +35,22 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
 
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     if ((aElemTy.isF16() || aElemTy.isBF16()) && dElemTy.isF32()) {
+      // Keep conversion safe even if this pass is invoked without the
+      // matmul legalization pass. GFX10 does not have BF16 V_DOT2, and
+      // gfx1010 additionally lacks FP16 V_DOT2.
+      using amdgpu::ISAFamily;
+      bool lacksDot2 =
+          (aElemTy.isF16() && targetInfo.getArch() == "gfx1010") ||
+          (aElemTy.isBF16() &&
+           (targetInfo.getISAFamily() == ISAFamily::RDNA1 ||
+            targetInfo.getISAFamily() == ISAFamily::RDNA2));
+      if (lacksDot2) {
+        chosenOp.vectorSize = 1;
+        chosenOp.outElemTy = f32_ty;
+        chosenOp.intrinsicName = "llvm.fmuladd.f32";
+        chosenOp.promoteOperandsToF32 = true;
+        return chosenOp;
+      }
       chosenOp.vectorSize = 2;
       chosenOp.outElemTy = f32_ty;
       chosenOp.intrinsicName =
@@ -90,6 +110,16 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
   }
 
   Value generateDotInstr(Value a, Value b, Value c) {
+    if (intrinsic.promoteOperandsToF32) {
+      auto builder = TritonLLVMOpBuilder(loc, rewriter);
+      auto promote = [&](Value v) -> Value {
+        if (v.getType().isBF16())
+          return mlir::triton::AMD::convertBf16ToFp32(loc, rewriter, v);
+        return builder.fpext(f32_ty, v);
+      };
+      a = promote(a);
+      b = promote(b);
+    }
     SmallVector<Value> args{a, b, c};
     args.append(intrinsic.additionalArgs.begin(),
                 intrinsic.additionalArgs.end());
@@ -102,8 +132,10 @@ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
   }
 
 public:
-  AMDFMAVectorMultiplier(ConversionPatternRewriter &rewriter, DotOp op)
-      : rewriter(rewriter), loc(op.getLoc()), intrinsic(chooseIntrinsic(op)) {}
+  AMDFMAVectorMultiplier(ConversionPatternRewriter &rewriter, DotOp op,
+                         const mlir::triton::AMD::TargetInfo &targetInfo)
+      : rewriter(rewriter), loc(op.getLoc()),
+        intrinsic(chooseIntrinsic(op, targetInfo)) {}
 
   Value multiplyVectors(ArrayRef<Value> a, ArrayRef<Value> b,
                         Value c) override {
@@ -125,8 +157,9 @@ namespace mlir::triton::AMD {
 
 LogicalResult convertAMDFMADot(DotOp op, DotOp::Adaptor adaptor,
                                const LLVMTypeConverter *typeConverter,
-                               ConversionPatternRewriter &rewriter) {
-  AMDFMAVectorMultiplier multiplier(rewriter, op);
+                               ConversionPatternRewriter &rewriter,
+                               const TargetInfo &targetInfo) {
+  AMDFMAVectorMultiplier multiplier(rewriter, op, targetInfo);
   return parametricConvertFMADot(op, adaptor, typeConverter, rewriter,
                                  multiplier);
 }
