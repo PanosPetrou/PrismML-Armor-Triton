@@ -1611,13 +1611,11 @@ public:
     auto aOpType = dotOp.getA().getType();
     int rank = aOpType.getRank();
     int k = aOpType.getShape()[rank - 1];
-    // Try Fp16 x Fp16 -> Fp32 v_dot
-    // if k % 2 != 0: can not use fp V_DOT instruction
-    // Navi 10 (gfx1010) has packed FP16 arithmetic but not V_DOT2.
-    // Legalize mixed-precision dot to FP32 operands on that target instead.
-    if (targetFeatures.getArch() != "gfx1010" && dotTypes.a.isF16() &&
-        dotTypes.b.isF16() && dotTypes.c.isF32() && dotTypes.d.isF32() &&
-        k % 2 == 0) {
+    // Keep FP16 operands for the gfx1010 scalar mixed-FMA lowerer.
+    // Other targets retain the original even-K packed V_DOT2 condition.
+    if (dotTypes.a.isF16() && dotTypes.b.isF16() && dotTypes.c.isF32() &&
+        dotTypes.d.isF32() &&
+        (targetFeatures.getArch() == "gfx1010" || k % 2 == 0)) {
       return true;
     }
 
